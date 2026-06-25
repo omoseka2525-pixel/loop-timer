@@ -1,0 +1,249 @@
+<!DOCTYPE html>
+<html lang="ja">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>発表ループタイマー</title>
+<style>
+  :root {
+    --bg: #0f172a;
+    --card: #1e293b;
+    --accent-5: #38bdf8;
+    --accent-10: #fb923c;
+    --text: #f1f5f9;
+    --sub: #94a3b8;
+  }
+  * { box-sizing: border-box; margin: 0; padding: 0; }
+  html, body { height: 100%; }
+  body {
+    font-family: -apple-system, "Hiragino Kaku Gothic ProN", "Yu Gothic", sans-serif;
+    background: var(--bg);
+    color: var(--text);
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    min-height: 100dvh;
+    padding: 20px;
+  }
+  .card {
+    background: var(--card);
+    border-radius: 24px;
+    padding: 40px 32px;
+    width: 100%;
+    max-width: 460px;
+    text-align: center;
+    box-shadow: 0 20px 60px rgba(0,0,0,.4);
+    transition: box-shadow .3s;
+  }
+  .phase-label {
+    font-size: 26px;
+    font-weight: 800;
+    letter-spacing: .03em;
+    margin-bottom: 6px;
+    min-height: 34px;
+  }
+  .phase-5 .phase-label { color: var(--accent-5); }
+  .phase-10 .phase-label { color: var(--accent-10); }
+  .minutes-tag {
+    display: inline-block;
+    font-size: 13px;
+    font-weight: 700;
+    padding: 3px 12px;
+    border-radius: 99px;
+    margin-bottom: 24px;
+  }
+  .phase-5 .minutes-tag  { background: rgba(56,189,248,.15);  color: var(--accent-5); }
+  .phase-10 .minutes-tag { background: rgba(251,146,60,.15); color: var(--accent-10); }
+  .time {
+    font-size: 84px;
+    font-weight: 800;
+    font-variant-numeric: tabular-nums;
+    line-height: 1;
+    margin-bottom: 28px;
+  }
+  .bar {
+    height: 8px;
+    background: rgba(255,255,255,.1);
+    border-radius: 99px;
+    overflow: hidden;
+    margin-bottom: 32px;
+  }
+  .bar-fill {
+    height: 100%;
+    width: 0%;
+    border-radius: 99px;
+    transition: width .25s linear;
+  }
+  .phase-5 .bar-fill  { background: var(--accent-5); }
+  .phase-10 .bar-fill { background: var(--accent-10); }
+  .controls {
+    display: flex;
+    gap: 12px;
+  }
+  button {
+    flex: 1;
+    padding: 16px;
+    font-size: 17px;
+    font-weight: 700;
+    border: none;
+    border-radius: 14px;
+    cursor: pointer;
+    color: #fff;
+    transition: transform .08s, opacity .2s;
+  }
+  button:active { transform: scale(.96); }
+  #startBtn { background: #22c55e; }
+  #skipBtn  { background: #3b82f6; }
+  #resetBtn { background: #475569; }
+  button:disabled { opacity: .4; cursor: default; }
+  .next {
+    margin-top: 20px;
+    font-size: 13px;
+    color: var(--sub);
+  }
+</style>
+</head>
+<body>
+  <div class="card phase-5" id="card">
+    <div class="phase-label" id="phaseLabel">1人目発表</div>
+    <div class="minutes-tag" id="minutesTag">5分</div>
+    <div class="time" id="time">05:00</div>
+    <div class="bar"><div class="bar-fill" id="barFill"></div></div>
+    <div class="controls">
+      <button id="startBtn">スタート</button>
+      <button id="skipBtn">スキップ</button>
+      <button id="resetBtn">リセット</button>
+    </div>
+    <div class="next" id="next">次は「フィードバックとシェア（1人目）」</div>
+  </div>
+
+<script>
+  // 1ラウンド = 「5分 発表」→「10分 フィードバックとシェア」
+  // ラウンドごとに人数（1人目・2人目…）が自動で増えていく
+  const PHASES = [
+    { minutes: 5,  cls: "phase-5",  label: (n) => `${n}人目発表` },
+    { minutes: 10, cls: "phase-10", label: (n) => `フィードバックとシェア（${n}人目）` },
+  ];
+
+  const card       = document.getElementById("card");
+  const phaseLabel = document.getElementById("phaseLabel");
+  const minutesTag = document.getElementById("minutesTag");
+  const timeEl     = document.getElementById("time");
+  const barFill    = document.getElementById("barFill");
+  const startBtn   = document.getElementById("startBtn");
+  const skipBtn    = document.getElementById("skipBtn");
+  const resetBtn   = document.getElementById("resetBtn");
+  const nextEl     = document.getElementById("next");
+
+  let phaseIndex = 0;     // 0 = 発表(5分), 1 = フィードバック(10分)
+  let round      = 1;     // 何人目か
+  let remaining  = PHASES[0].minutes * 60;
+  let timerId    = null;
+  let running    = false;
+
+  // 終了音（Web Audio。音声ファイル不要）「ピピピッ」
+  let audioCtx = null;
+  function beep() {
+    try {
+      audioCtx = audioCtx || new (window.AudioContext || window.webkitAudioContext)();
+      const now = audioCtx.currentTime;
+      [0, 0.25, 0.5].forEach(offset => {
+        const osc = audioCtx.createOscillator();
+        const gain = audioCtx.createGain();
+        osc.frequency.value = 880;
+        osc.connect(gain); gain.connect(audioCtx.destination);
+        gain.gain.setValueAtTime(0.0001, now + offset);
+        gain.gain.exponentialRampToValueAtTime(0.35, now + offset + 0.02);
+        gain.gain.exponentialRampToValueAtTime(0.0001, now + offset + 0.2);
+        osc.start(now + offset);
+        osc.stop(now + offset + 0.22);
+      });
+    } catch (e) { /* 音が出せない環境は無視 */ }
+  }
+
+  function fmt(sec) {
+    const m = String(Math.floor(sec / 60)).padStart(2, "0");
+    const s = String(sec % 60).padStart(2, "0");
+    return `${m}:${s}`;
+  }
+
+  // 指定インデックスのラベルを返す（次フェーズ表示用）
+  function labelOf(idx, rnd) {
+    return PHASES[idx].label(rnd);
+  }
+
+  function render() {
+    const phase = PHASES[phaseIndex];
+    phaseLabel.textContent = phase.label(round);
+    minutesTag.textContent = `${phase.minutes}分`;
+    timeEl.textContent = fmt(remaining);
+    card.className = "card " + phase.cls;
+    const total = phase.minutes * 60;
+    const pct = (1 - remaining / total) * 100;
+    barFill.style.width = pct + "%";
+
+    // 次フェーズの案内
+    let nextIdx = phaseIndex + 1;
+    let nextRound = round;
+    if (nextIdx >= PHASES.length) { nextIdx = 0; nextRound = round + 1; }
+    nextEl.textContent = `次は「${labelOf(nextIdx, nextRound)}」`;
+
+    document.title = `${fmt(remaining)} - ${phase.label(round)}`;
+  }
+
+  function nextPhase(playSound = true) {
+    if (playSound) beep();
+    phaseIndex++;
+    if (phaseIndex >= PHASES.length) {  // 1ラウンド終了 → 次の人へ
+      phaseIndex = 0;
+      round++;
+    }
+    remaining = PHASES[phaseIndex].minutes * 60;
+    render();
+  }
+
+  function tick() {
+    remaining--;
+    if (remaining < 0) {
+      nextPhase(true);
+      return;
+    }
+    render();
+  }
+
+  function start() {
+    if (running) return;
+    if (audioCtx) audioCtx.resume();
+    running = true;
+    startBtn.textContent = "一時停止";
+    timerId = setInterval(tick, 1000);
+  }
+
+  function pause() {
+    running = false;
+    startBtn.textContent = "再開";
+    clearInterval(timerId);
+  }
+
+  startBtn.addEventListener("click", () => {
+    running ? pause() : start();
+  });
+
+  // 手動で次のフェーズへ（音は鳴らさない）
+  skipBtn.addEventListener("click", () => {
+    nextPhase(false);
+  });
+
+  resetBtn.addEventListener("click", () => {
+    pause();
+    phaseIndex = 0;
+    round = 1;
+    remaining = PHASES[0].minutes * 60;
+    startBtn.textContent = "スタート";
+    render();
+  });
+
+  render();
+</script>
+</body>
+</html>
