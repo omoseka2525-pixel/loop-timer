@@ -10,6 +10,7 @@
     --card: #1e293b;
     --accent-5: #38bdf8;
     --accent-10: #fb923c;
+    --accent-pre: #34d399;
     --text: #f1f5f9;
     --sub: #94a3b8;
   }
@@ -42,8 +43,9 @@
     margin-bottom: 6px;
     min-height: 34px;
   }
-  .phase-5 .phase-label { color: var(--accent-5); }
-  .phase-10 .phase-label { color: var(--accent-10); }
+  .phase-5 .phase-label   { color: var(--accent-5); }
+  .phase-10 .phase-label  { color: var(--accent-10); }
+  .preroll .phase-label   { color: var(--accent-pre); }
   .minutes-tag {
     display: inline-block;
     font-size: 13px;
@@ -52,8 +54,9 @@
     border-radius: 99px;
     margin-bottom: 24px;
   }
-  .phase-5 .minutes-tag  { background: rgba(56,189,248,.15);  color: var(--accent-5); }
-  .phase-10 .minutes-tag { background: rgba(251,146,60,.15); color: var(--accent-10); }
+  .phase-5 .minutes-tag   { background: rgba(56,189,248,.15);  color: var(--accent-5); }
+  .phase-10 .minutes-tag  { background: rgba(251,146,60,.15);  color: var(--accent-10); }
+  .preroll .minutes-tag   { background: rgba(52,211,153,.15);  color: var(--accent-pre); }
   .time {
     font-size: 84px;
     font-weight: 800;
@@ -61,6 +64,7 @@
     line-height: 1;
     margin-bottom: 28px;
   }
+  .preroll .time { font-size: 110px; }
   .bar {
     height: 8px;
     background: rgba(255,255,255,.1);
@@ -74,8 +78,9 @@
     border-radius: 99px;
     transition: width .25s linear;
   }
-  .phase-5 .bar-fill  { background: var(--accent-5); }
-  .phase-10 .bar-fill { background: var(--accent-10); }
+  .phase-5 .bar-fill   { background: var(--accent-5); }
+  .phase-10 .bar-fill  { background: var(--accent-10); }
+  .preroll .bar-fill   { background: var(--accent-pre); }
   .controls {
     display: flex;
     gap: 12px;
@@ -96,6 +101,14 @@
   #skipBtn  { background: #3b82f6; }
   #resetBtn { background: #475569; }
   button:disabled { opacity: .4; cursor: default; }
+  .sound-test {
+    margin-top: 16px;
+  }
+  #soundBtn {
+    width: 100%;
+    background: #0ea5e9;
+    padding: 14px;
+  }
   .next {
     margin-top: 20px;
     font-size: 13px;
@@ -114,7 +127,10 @@
       <button id="skipBtn">スキップ</button>
       <button id="resetBtn">リセット</button>
     </div>
-    <div class="next" id="next">次は「フィードバックとシェア（1人目）」</div>
+    <div class="sound-test">
+      <button id="soundBtn">🔊 音テスト（ピピピッ）</button>
+    </div>
+    <div class="next" id="next">スタートを押すと「開始10秒前」のカウントダウンから始まります</div>
   </div>
 
 <script>
@@ -124,6 +140,7 @@
     { minutes: 5,  cls: "phase-5",  label: (n) => `${n}人目発表` },
     { minutes: 10, cls: "phase-10", label: (n) => `フィードバックとシェア（${n}人目）` },
   ];
+  const PREROLL_SEC = 10;   // 最初の発表前のカウントダウン秒数
 
   const card       = document.getElementById("card");
   const phaseLabel = document.getElementById("phaseLabel");
@@ -133,32 +150,53 @@
   const startBtn   = document.getElementById("startBtn");
   const skipBtn    = document.getElementById("skipBtn");
   const resetBtn   = document.getElementById("resetBtn");
+  const soundBtn   = document.getElementById("soundBtn");
   const nextEl     = document.getElementById("next");
 
-  let phaseIndex = 0;     // 0 = 発表(5分), 1 = フィードバック(10分)
-  let round      = 1;     // 何人目か
-  let remaining  = PHASES[0].minutes * 60;
-  let timerId    = null;
-  let running    = false;
+  let phaseIndex  = 0;   // 0 = 発表(5分), 1 = フィードバック(10分)
+  let round       = 1;   // 何人目か
+  let remaining   = PHASES[0].minutes * 60;
+  let prerollLeft = 0;   // >0 のあいだは開始前カウントダウン中
+  let prerollUsed = false;
+  let timerId     = null;
+  let running     = false;
 
-  // 終了音（Web Audio。音声ファイル不要）「ピピピッ」
+  // ===== 音（Web Audio。音声ファイル不要）=====
   let audioCtx = null;
+  function ensureAudio() {
+    audioCtx = audioCtx || new (window.AudioContext || window.webkitAudioContext)();
+    if (audioCtx.state === "suspended") audioCtx.resume();
+    return audioCtx;
+  }
+  // 単発の短い音
+  function tone(freq, startOffset, dur, vol) {
+    const ctx = audioCtx;
+    const now = ctx.currentTime + startOffset;
+    const osc = ctx.createOscillator();
+    const gain = ctx.createGain();
+    osc.frequency.value = freq;
+    osc.connect(gain); gain.connect(ctx.destination);
+    gain.gain.setValueAtTime(0.0001, now);
+    gain.gain.exponentialRampToValueAtTime(vol, now + 0.02);
+    gain.gain.exponentialRampToValueAtTime(0.0001, now + dur);
+    osc.start(now);
+    osc.stop(now + dur + 0.02);
+  }
+  // フェーズ終了・開始の合図「ピピピッ」
   function beep() {
     try {
-      audioCtx = audioCtx || new (window.AudioContext || window.webkitAudioContext)();
-      const now = audioCtx.currentTime;
-      [0, 0.25, 0.5].forEach(offset => {
-        const osc = audioCtx.createOscillator();
-        const gain = audioCtx.createGain();
-        osc.frequency.value = 880;
-        osc.connect(gain); gain.connect(audioCtx.destination);
-        gain.gain.setValueAtTime(0.0001, now + offset);
-        gain.gain.exponentialRampToValueAtTime(0.35, now + offset + 0.02);
-        gain.gain.exponentialRampToValueAtTime(0.0001, now + offset + 0.2);
-        osc.start(now + offset);
-        osc.stop(now + offset + 0.22);
-      });
-    } catch (e) { /* 音が出せない環境は無視 */ }
+      ensureAudio();
+      tone(880, 0,    0.2, 0.35);
+      tone(880, 0.25, 0.2, 0.35);
+      tone(1175, 0.5, 0.3, 0.4);  // 最後だけ高く
+    } catch (e) {}
+  }
+  // カウントダウンの「ピッ」（3,2,1用）
+  function pip() {
+    try {
+      ensureAudio();
+      tone(660, 0, 0.12, 0.3);
+    } catch (e) {}
   }
 
   function fmt(sec) {
@@ -167,9 +205,16 @@
     return `${m}:${s}`;
   }
 
-  // 指定インデックスのラベルを返す（次フェーズ表示用）
-  function labelOf(idx, rnd) {
-    return PHASES[idx].label(rnd);
+  function labelOf(idx, rnd) { return PHASES[idx].label(rnd); }
+
+  function renderPreroll() {
+    card.className = "card preroll";
+    phaseLabel.textContent = "まもなく開始";
+    minutesTag.textContent = "1人目発表まで";
+    timeEl.textContent = prerollLeft;
+    barFill.style.width = ((PREROLL_SEC - prerollLeft) / PREROLL_SEC * 100) + "%";
+    nextEl.textContent = "もうすぐ「1人目発表（5分）」が始まります";
+    document.title = `開始まで ${prerollLeft}秒`;
   }
 
   function render() {
@@ -179,43 +224,53 @@
     timeEl.textContent = fmt(remaining);
     card.className = "card " + phase.cls;
     const total = phase.minutes * 60;
-    const pct = (1 - remaining / total) * 100;
-    barFill.style.width = pct + "%";
+    barFill.style.width = (1 - remaining / total) * 100 + "%";
 
-    // 次フェーズの案内
-    let nextIdx = phaseIndex + 1;
-    let nextRound = round;
+    let nextIdx = phaseIndex + 1, nextRound = round;
     if (nextIdx >= PHASES.length) { nextIdx = 0; nextRound = round + 1; }
     nextEl.textContent = `次は「${labelOf(nextIdx, nextRound)}」`;
-
     document.title = `${fmt(remaining)} - ${phase.label(round)}`;
   }
 
   function nextPhase(playSound = true) {
     if (playSound) beep();
     phaseIndex++;
-    if (phaseIndex >= PHASES.length) {  // 1ラウンド終了 → 次の人へ
-      phaseIndex = 0;
-      round++;
-    }
+    if (phaseIndex >= PHASES.length) { phaseIndex = 0; round++; }
     remaining = PHASES[phaseIndex].minutes * 60;
     render();
   }
 
   function tick() {
-    remaining--;
-    if (remaining < 0) {
-      nextPhase(true);
+    // 開始前カウントダウン中
+    if (prerollLeft > 0) {
+      prerollLeft--;
+      if (prerollLeft <= 0) {
+        beep();        // 0秒 → 発表スタートの合図
+        render();      // 1人目発表 05:00 を表示
+        return;
+      }
+      if (prerollLeft <= 3) pip();   // ラスト3秒はピッ
+      renderPreroll();
       return;
     }
+    // 通常タイマー
+    remaining--;
+    if (remaining < 0) { nextPhase(true); return; }
     render();
   }
 
   function start() {
     if (running) return;
-    if (audioCtx) audioCtx.resume();
+    ensureAudio();
     running = true;
     startBtn.textContent = "一時停止";
+    // 一番最初のスタートだけ、10秒カウントダウンを挟む
+    if (!prerollUsed && phaseIndex === 0 && round === 1 && remaining === PHASES[0].minutes * 60) {
+      prerollUsed = true;
+      prerollLeft = PREROLL_SEC;
+      pip();
+      renderPreroll();
+    }
     timerId = setInterval(tick, 1000);
   }
 
@@ -225,12 +280,11 @@
     clearInterval(timerId);
   }
 
-  startBtn.addEventListener("click", () => {
-    running ? pause() : start();
-  });
+  startBtn.addEventListener("click", () => { running ? pause() : start(); });
 
-  // 手動で次のフェーズへ（音は鳴らさない）
+  // 手動で次へ（カウントダウン中ならスキップして発表開始、音は鳴らさない）
   skipBtn.addEventListener("click", () => {
+    if (prerollLeft > 0) { prerollLeft = 0; render(); return; }
     nextPhase(false);
   });
 
@@ -239,11 +293,19 @@
     phaseIndex = 0;
     round = 1;
     remaining = PHASES[0].minutes * 60;
+    prerollLeft = 0;
+    prerollUsed = false;
     startBtn.textContent = "スタート";
+    card.className = "card phase-5";
     render();
+    nextEl.textContent = "スタートを押すと「開始10秒前」のカウントダウンから始まります";
   });
 
+  // 音だけ先に確認
+  soundBtn.addEventListener("click", () => { beep(); });
+
   render();
+  nextEl.textContent = "スタートを押すと「開始10秒前」のカウントダウンから始まります";
 </script>
 </body>
 </html>
