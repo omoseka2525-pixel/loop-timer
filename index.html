@@ -158,7 +158,7 @@
     { minutes: 5,  cls: "phase-5",  label: (n) => `${n}人目発表` },
     { minutes: 10, cls: "phase-10", label: (n) => `フィードバックとシェア（${n}人目）` },
   ];
-  const PREROLL_SEC = 10;   // 最初の発表前のカウントダウン秒数
+  const PREROLL_SEC = 10;   // 発表前のカウントダウン秒数（1人目の前と、フィードバックの後）
 
   const card       = document.getElementById("card");
   const phaseLabel = document.getElementById("phaseLabel");
@@ -230,11 +230,12 @@
   function renderPreroll() {
     card.className = "card preroll";
     phaseLabel.textContent = "まもなく開始";
-    minutesTag.textContent = "1人目発表まで";
+    minutesTag.textContent = `${labelOf(0, round)}まで`;
     timeEl.textContent = prerollLeft;
     barFill.style.width = ((PREROLL_SEC - prerollLeft) / PREROLL_SEC * 100) + "%";
-    nextEl.textContent = "もうすぐ「1人目発表（5分）」が始まります";
+    nextEl.textContent = `もうすぐ「${labelOf(0, round)}（${PHASES[0].minutes}分）」が始まります`;
     document.title = `開始まで ${prerollLeft}秒`;
+    markJump();
   }
 
   function render() {
@@ -301,6 +302,8 @@
     phaseIndex++;
     if (phaseIndex >= PHASES.length) { phaseIndex = 0; round++; }
     remaining = PHASES[phaseIndex].minutes * 60;
+    // フィードバックが終わったら、次の人の発表前に10秒カウントダウン
+    if (phaseIndex === 0) { prerollLeft = PREROLL_SEC; renderPreroll(); return; }
     render();
   }
 
@@ -317,7 +320,7 @@
       prerollLeft--;
       if (prerollLeft <= 0) {
         beep();        // 0秒 → 発表スタートの合図
-        render();      // 1人目発表 05:00 を表示
+        render();      // 発表 05:00 を表示
         return;
       }
       if (prerollLeft <= 3) pip();   // ラスト3秒はピッ
