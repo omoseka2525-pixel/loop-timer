@@ -109,6 +109,15 @@
     background: #0ea5e9;
     padding: 14px;
   }
+  .sub-controls { display: flex; gap: 12px; margin-top: 12px; }
+  .sub-controls button { background: #334155; padding: 12px; font-size: 15px; }
+  .jump { margin-top: 24px; text-align: left; }
+  .jump p { font-size: 13px; color: var(--sub); margin-bottom: 8px; }
+  .jump-grid { display: grid; grid-template-columns: auto repeat(5, minmax(0, 1fr)); gap: 6px; align-items: center; }
+  .jump-grid span { font-size: 12px; font-weight: 700; padding-right: 4px; }
+  .jump-grid button { padding: 12px 0; font-size: 14px; background: #334155; border-radius: 10px; }
+  .jump-grid button.now5  { background: var(--accent-5);  color: #0f172a; }
+  .jump-grid button.now10 { background: var(--accent-10); color: #0f172a; }
   .next {
     margin-top: 20px;
     font-size: 13px;
@@ -119,13 +128,21 @@
 <body>
   <div class="card phase-5" id="card">
     <div class="phase-label" id="phaseLabel">1人目発表</div>
-    <div class="minutes-tag" id="minutesTag">5分</div>
+    <div class="minutes-tag" id="minutesTag">5分（1/5人）</div>
     <div class="time" id="time">05:00</div>
     <div class="bar"><div class="bar-fill" id="barFill"></div></div>
     <div class="controls">
       <button id="startBtn">スタート</button>
       <button id="skipBtn">スキップ</button>
       <button id="resetBtn">リセット</button>
+    </div>
+    <div class="sub-controls">
+      <button id="backBtn">1分戻す</button>
+      <button id="fwdBtn">1分進める</button>
+    </div>
+    <div class="jump">
+      <p>途中から始める（押した所へ飛びます）</p>
+      <div class="jump-grid" id="jumpGrid"></div>
     </div>
     <div class="sound-test">
       <button id="soundBtn">🔊 音テスト（ピピピッ）</button>
@@ -135,7 +152,8 @@
 
 <script>
   // 1ラウンド = 「5分 発表」→「10分 フィードバックとシェア」
-  // ラウンドごとに人数（1人目・2人目…）が自動で増えていく
+  // ラウンドごとに人数が自動で増え、TOTAL_PEOPLE 人目が終わったら終了
+  const TOTAL_PEOPLE = 5;
   const PHASES = [
     { minutes: 5,  cls: "phase-5",  label: (n) => `${n}人目発表` },
     { minutes: 10, cls: "phase-10", label: (n) => `フィードバックとシェア（${n}人目）` },
@@ -160,6 +178,8 @@
   let prerollUsed = false;
   let timerId     = null;
   let running     = false;
+  let finished    = false;
+  let lastTick    = 0;   // 前回1秒進めた時刻（画面が裏に回っても遅れないようにする）
 
   // ===== 音（Web Audio。音声ファイル不要）=====
   let audioCtx = null;
@@ -220,7 +240,7 @@
   function render() {
     const phase = PHASES[phaseIndex];
     phaseLabel.textContent = phase.label(round);
-    minutesTag.textContent = `${phase.minutes}分`;
+    minutesTag.textContent = `${phase.minutes}分（${round}/${TOTAL_PEOPLE}人）`;
     timeEl.textContent = fmt(remaining);
     card.className = "card " + phase.cls;
     const total = phase.minutes * 60;
@@ -228,12 +248,56 @@
 
     let nextIdx = phaseIndex + 1, nextRound = round;
     if (nextIdx >= PHASES.length) { nextIdx = 0; nextRound = round + 1; }
-    nextEl.textContent = `次は「${labelOf(nextIdx, nextRound)}」`;
+    nextEl.textContent = nextRound > TOTAL_PEOPLE ? "これで最後です" : `次は「${labelOf(nextIdx, nextRound)}」`;
     document.title = `${fmt(remaining)} - ${phase.label(round)}`;
+    markJump();
+  }
+
+  function finish() {
+    pause();
+    finished = true;
+    phaseLabel.textContent = "全員終了";
+    minutesTag.textContent = `${TOTAL_PEOPLE}人`;
+    timeEl.textContent = "00:00";
+    barFill.style.width = "100%";
+    nextEl.textContent = "お疲れさまでした。もう一度使うときはリセットを押してください";
+    document.title = "全員終了";
+    startBtn.textContent = "終了";
+    markJump();
+    startBtn.disabled = skipBtn.disabled = true;
+  }
+
+  // 途中から始める：rnd人目の idx（0=発表, 1=フィードバック）へ飛ぶ。計測中ならそのまま続ける
+  function jumpTo(rnd, idx) {
+    finished = false;
+    startBtn.disabled = skipBtn.disabled = false;
+    prerollLeft = 0;
+    round = rnd;
+    phaseIndex = idx;
+    remaining = PHASES[idx].minutes * 60;
+    lastTick = Date.now();
+    if (!running) startBtn.textContent = "スタート";
+    render();
+  }
+
+  // 残り時間を1分単位で動かす（今のパートの範囲内）
+  function shift(sec) {
+    if (finished) return;
+    prerollLeft = 0;
+    remaining = Math.max(1, Math.min(PHASES[phaseIndex].minutes * 60, remaining + sec));
+    render();
+  }
+
+  function markJump() {
+    document.querySelectorAll("#jumpGrid button").forEach((b) => {
+      const now = !finished && +b.dataset.r === round && +b.dataset.i === phaseIndex;
+      b.className = now ? (phaseIndex === 0 ? "now5" : "now10") : "";
+    });
   }
 
   function nextPhase(playSound = true) {
     if (playSound) beep();
+    if (phaseIndex === PHASES.length - 1 && round >= TOTAL_PEOPLE) { finish(); return; }
     phaseIndex++;
     if (phaseIndex >= PHASES.length) { phaseIndex = 0; round++; }
     remaining = PHASES[phaseIndex].minutes * 60;
@@ -241,6 +305,13 @@
   }
 
   function tick() {
+    while (running && Date.now() - lastTick >= 1000) {
+      lastTick += 1000;
+      step();
+    }
+  }
+
+  function step() {
     // 開始前カウントダウン中
     if (prerollLeft > 0) {
       prerollLeft--;
@@ -260,7 +331,7 @@
   }
 
   function start() {
-    if (running) return;
+    if (running || finished) return;
     ensureAudio();
     running = true;
     startBtn.textContent = "一時停止";
@@ -271,7 +342,8 @@
       pip();
       renderPreroll();
     }
-    timerId = setInterval(tick, 1000);
+    lastTick = Date.now();
+    timerId = setInterval(tick, 200);
   }
 
   function pause() {
@@ -295,11 +367,24 @@
     remaining = PHASES[0].minutes * 60;
     prerollLeft = 0;
     prerollUsed = false;
+    finished = false;
+    startBtn.disabled = skipBtn.disabled = false;
     startBtn.textContent = "スタート";
     card.className = "card phase-5";
     render();
     nextEl.textContent = "スタートを押すと「開始10秒前」のカウントダウンから始まります";
   });
+
+  document.getElementById("jumpGrid").innerHTML = ["発表", "FB"].map((name, i) =>
+    `<span>${name}</span>` + Array.from({ length: TOTAL_PEOPLE }, (_, n) =>
+      `<button data-r="${n + 1}" data-i="${i}" aria-label="${PHASES[i].label(n + 1)}へ飛ぶ">${n + 1}人目</button>`).join("")
+  ).join("");
+  document.getElementById("jumpGrid").addEventListener("click", (e) => {
+    const b = e.target.closest("button");
+    if (b) jumpTo(+b.dataset.r, +b.dataset.i);
+  });
+  document.getElementById("backBtn").addEventListener("click", () => shift(60));
+  document.getElementById("fwdBtn").addEventListener("click", () => shift(-60));
 
   // 音だけ先に確認
   soundBtn.addEventListener("click", () => { beep(); });
